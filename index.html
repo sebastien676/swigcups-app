@@ -847,6 +847,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#0E6655;box-sh
       <div class="fg"><label>Week period <span style="font-size:10px;color:#0E6655;font-weight:400">auto</span></label><input type="text" id="ewp" readonly style="background:#f7f8fa;color:#888;cursor:default"></div>
       <div class="fg"><label>Print date</label><input type="date" id="epd" oninput="autoWeek('epd','ewl','ewp')"></div>
     </div>
+    <div class="fg"><label>Print until <span style="font-size:10px;color:#888;font-weight:400">optional — big job spread over several days/weeks</span></label><input type="date" id="eped"></div>
     <div class="fg"><label>Delivery date</label><input type="date" id="edd"></div>
     <div class="g2">
       <div class="fg"><label>Delivery type</label><select id="edt"><option value="">— Select —</option><option>Collection</option><option>Delivery</option></select></div>
@@ -1521,7 +1522,7 @@ function initRole(r){
   var order=['stock','pos','jobs','print','cal','myjobs','deliveries','messages','approvals','quotes','stats','analytics','alerts','clients'];
   btns.forEach(function(b,i){b.style.display=allowed.indexOf(order[i])>-1?'':'none';});
   if(r==='warda'){document.getElementById('wmj').style.display='';showTab('myjobs',document.getElementById('wmj'));}
-  if(r==='owner'){document.getElementById('badd').style.display='flex';var _pcb=document.getElementById('pc-link-btn');if(_pcb)_pcb.style.display='';}
+  if(r==='owner'){document.getElementById('badd').style.display='flex';var _pcb=document.getElementById('pc-link-btn');if(_pcb&&PRINT_CHECK_ON)_pcb.style.display='';}
   if(r==='owner'||r==='fred'||r==='alsworth'){document.getElementById('bajob').style.display='flex';}
   // Alsworth : Jobs + Calendar uniquement, ouvre directement sur Jobs
   if(r==='alsworth'){showTab('jobs',document.querySelectorAll('nav button')[2]);}
@@ -2200,7 +2201,7 @@ function isDraftJob(j){return !!j&&j.status==='Draft';}
 function psNoDraft(q){return q.then(function(r){if(r&&r.data)r.data=r.data.filter(function(j){return !isDraftJob(j);});return r;});}
 // Marge de rebut à l'impression : gobelets sortis du stock = quantité × WASTE (10 % depuis le 23/11/2026, taux de rejet mesuré oct.-nov. ; avant : 5 %)
 var WASTE=1.10;
-var PS_COLS='id,week_label,date_period,client,cup_size,cup_colour,qty_printed,print_colour,num_colours,artwork,status,notes,created_at,print_date,delivery_date,print_type,delivery_type,delivery_address,client_email,is_urgent,posis_received,contact_name,contact_phone,created_by,last_edited_by,delivery_done,delivery_status,job_type,n_items,qty_done,no_print';
+var PS_COLS='id,week_label,date_period,client,cup_size,cup_colour,qty_printed,print_colour,num_colours,artwork,status,notes,created_at,print_date,delivery_date,print_type,delivery_type,delivery_address,client_email,is_urgent,posis_received,contact_name,contact_phone,created_by,last_edited_by,delivery_done,delivery_status,job_type,n_items,qty_done,no_print,print_end_date';
 // Fetch the FULL row (with blobs) on demand, only when a card/detail/edit is opened
 async function loadFullJob(ev){
   if(!ev||!ev.id)return ev;
@@ -3018,6 +3019,8 @@ async function loadPrint(){
   var toReschedule=r.data.filter(function(p){
     if(p.status==='Done'||p.status==='Cancelled'||p.status==='On hold')return false;
     if(!p.print_date)return false;
+    // Job étalé encore en cours (date de fin pas dépassée) : on ne le déplace pas
+    if(p.print_end_date&&p.print_end_date>=thisMonISO)return false;
     return p.print_date<thisMonISO;
   });
 
@@ -3029,7 +3032,7 @@ async function loadPrint(){
     var newWL='W'+Math.ceil((thisMon-new Date(thisMon.getFullYear(),0,1))/(7*86400000));
     var reschedIds=toReschedule.map(function(p){return p.id;});
     await DB().from('print_schedule')
-      .update({print_date:thisMonISO,week_label:newWL,date_period:newPeriod})
+      .update({print_date:thisMonISO,week_label:newWL,date_period:newPeriod,print_end_date:null})
       .in('id',reschedIds);
     // Reload after rescheduling
     r=await psNoDraft(DB().from('print_schedule').select(PS_COLS).order('id'));
@@ -3257,10 +3260,29 @@ function parseMonday(period){
   }catch(e){return null;}
 }
 
-function weekJobs(mon){
+function weekJobs(mon,withSpan){
+  var monIso=isoDay(mon), satIso=isoDay(new Date(mon.getFullYear(),mon.getMonth(),mon.getDate()+5));
   return (prints||[]).filter(function(ev){
+    // Job étalé (date de fin) : visible dans chaque semaine qu'il chevauche (calendrier seulement)
+    if(withSpan&&ev.print_date&&ev.print_end_date)return ev.print_date<=satIso&&ev.print_end_date>=monIso;
     var m=parseMonday(ev.date_period);return m&&m.getTime()===mon.getTime();
   });
+}
+// Le job est-il imprimé ce jour-là ? (jour unique, ou plage début → fin)
+function jobOnDay(ev,iso,di){
+  if(ev.print_date&&ev.print_end_date)return iso>=ev.print_date&&iso<=ev.print_end_date;
+  if(ev.print_date)return ev.print_date===iso;
+  return di===0;
+}
+// Jour de suite d'un job étalé (pas le 1er jour visible de la semaine) : affiché en bandeau compact
+function isContDay(ev,iso,monIso){
+  if(!(ev.print_date&&ev.print_end_date))return false;
+  return iso!==(ev.print_date>monIso?ev.print_date:monIso);
+}
+function jobProgress(ev){
+  var tot=ev.qty_printed||0, done=ev.qty_done||0;
+  if(!ev.print_end_date&&!done)return '';
+  return '◐ '+done.toLocaleString()+' / '+tot.toLocaleString()+(ev.print_end_date?' · until '+new Date(ev.print_end_date+'T00:00:00').toLocaleDateString('en-GB',{day:'2-digit',month:'short'}):'');
 }
 
 // Détail taille / couleur / quantité de chaque job (jobs Multi dépliés), lu dans la vue stock_needs (sans les visuels lourds)
@@ -3338,7 +3360,8 @@ function renderCal(){
     grid.appendChild(h);
   });
   var lbl2=document.createElement('div');lbl2.className='clbl';grid.appendChild(lbl2);
-  var wj=weekJobs(mon);wj.sort(function(a,b){return(a.id||0)-(b.id||0);});
+  var wj=weekJobs(mon,true);wj.sort(function(a,b){return(a.id||0)-(b.id||0);});
+  var monIsoCal=isoDay(mon);
   days.forEach(function(d,di){
     var isT=d.getTime()===today.getTime();
     var yr=d.getFullYear(),mo=String(d.getMonth()+1).padStart(2,'0'),dy=String(d.getDate()).padStart(2,'0');
@@ -3356,12 +3379,20 @@ function renderCal(){
     cell.addEventListener('dragover',function(e){e.preventDefault();this.classList.add('dov');});
     cell.addEventListener('dragleave',function(){this.classList.remove('dov');});
     cell.addEventListener('drop',function(e){e.preventDefault();this.classList.remove('dov');onDrop(this.dataset.date);});
-    var dayJ=wj.filter(function(ev){
-      if(ev.print_date)return ev.print_date===iso;
-      return di===0;
-    });
+    var dayJ=wj.filter(function(ev){return jobOnDay(ev,iso,di);});
     dayJ.forEach(function(ev){
       window['ev_'+ev.id]=ev;
+      if(isContDay(ev,iso,monIsoCal)){
+        // Suite d'un job étalé : bandeau compact (clic = fiche du job)
+        var isDoneC=(ev.status||'').toLowerCase().indexOf('done')>-1;
+        var cc=document.createElement('div');
+        cc.className='ce '+(isDoneC?'sd':(isLabelJob(ev)?'slabel':sc2(ev.cup_size||'',ev.cup_colour||'')));
+        cc.style.cssText='padding:3px 7px;opacity:.85';
+        cc.innerHTML='<div class="ed" style="margin:0;opacity:1">↔ <strong>'+ev.client+'</strong> '+jobProgress(ev)+'</div>';
+        (function(eid){cc.addEventListener('click',function(){openEvDetail(window['ev_'+eid]);});})(ev.id);
+        cell.appendChild(cc);
+        return;
+      }
       var isDone=(ev.status||'').toLowerCase().indexOf('done')>-1;
       var isUrg=ev.is_urgent||false;
       var sc=isDone?'sd':(isLabelJob(ev)?'slabel':sc2(ev.cup_size||'',ev.cup_colour||''));
@@ -3374,7 +3405,8 @@ function renderCal(){
         '<div class="ed">'+(ev.qty_printed||0).toLocaleString()+' cups · '+(ev.cup_size||'—')+' · '+(ev.cup_colour||'—')+'</div>'+
         '<div class="ed">🖨️ '+prints.toLocaleString()+' prints · '+(ev.num_colours||1)+' col.</div>'+
         (isUrg?'<div class="urg-lock">🔒 Cannot be moved</div>':'')+
-        (isLabelJob(ev)?'<div class="ed" style="font-weight:700;opacity:1">🏷️ Labelling</div>':(ev.artwork?'<div class="ed">📋 '+ev.artwork+' artwork</div>':''));
+        (isLabelJob(ev)?'<div class="ed" style="font-weight:700;opacity:1">🏷️ Labelling</div>':(ev.artwork?'<div class="ed">📋 '+ev.artwork+' artwork</div>':''))+
+        (jobProgress(ev)?'<div class="ed" style="font-weight:700;opacity:1">'+jobProgress(ev)+'</div>':'');
       ce.dataset.tip = [
         ev.client,
         ev.print_date?'📅 Print: '+ev.print_date:'',
@@ -3431,10 +3463,7 @@ function renderCal(){
       var yr=d.getFullYear(),mo=String(d.getMonth()+1).padStart(2,'0'),dy=String(d.getDate()).padStart(2,'0');
       var iso=yr+'-'+mo+'-'+dy;
       var isPH=!!SA_HOLIDAYS[iso];
-      var dayJobs=wj.filter(function(ev){
-        if(ev.print_date)return ev.print_date===iso;
-        return di===0;
-      });
+      var dayJobs=wj.filter(function(ev){return jobOnDay(ev,iso,di);});
       var dayEl=document.createElement('div');
       dayEl.className='mcal-day';
       var hdrCls='mcal-day-hdr'+(isT?' today':'')+(isPH?' ph':'');
@@ -3685,6 +3714,7 @@ function openEditNew(prefill){
   document.getElementById('epd').value=prefill.print_date||'';
   if(prefill.print_date)autoWeek('epd','ewl','ewp');else{document.getElementById('ewl').value='';document.getElementById('ewp').value='';}
   document.getElementById('edd').value='';
+  document.getElementById('eped').value='';
   document.getElementById('eq').value='';
   document.getElementById('epc').value='';
   document.getElementById('eno').value='';
@@ -3844,12 +3874,15 @@ function renderJobItems(ev,forPrint){
 
 // ── PRINT CHECK : photos du 1er gobelet imprimé (page check.html) ──
 var PRINT_CHECK_PAGE='https://sebastien676.github.io/swigcups-app/check.html';
+// En pause depuis le 24/11/2026 (photos reçues par WhatsApp) : passer à true pour réafficher bouton, pastilles et photos
+var PRINT_CHECK_ON=false;
 var pcCounts={};
 async function loadPrintCheckCounts(){
+  if(!PRINT_CHECK_ON)return;
   try{var r=await DB().from('print_checks').select('job_id');var m={};(r.data||[]).forEach(function(x){m[x.job_id]=(m[x.job_id]||0)+1;});pcCounts=m;}catch(e){}
 }
 async function loadJobPrintChecks(ev){
-  var el=document.getElementById('ev-pc');if(!el)return;
+  var el=document.getElementById('ev-pc');if(!el||!PRINT_CHECK_ON)return;
   try{
     var r=await DB().from('print_checks').select('photo_path,taken_by,note,created_at').eq('job_id',ev.id).order('created_at',{ascending:false});
     var rows=r.data||[];
@@ -3877,6 +3910,43 @@ async function copyPrintCheckLink(){
   prompt('Print check link (copied) — send it to the people who take the photos:',url);
 }
 
+// ── LOTS (batches) d'un job ──
+function batchesHtml(ev){
+  var b=[];try{b=JSON.parse(ev.batches||'[]');}catch(e){}
+  if(!b.length&&!ev.print_end_date)return '';
+  var tot=ev.qty_printed||0, done=ev.qty_done||0, pct=tot?Math.min(100,Math.round(done/tot*100)):0;
+  var h='<div class="mr"><span class="ml">Progress</span><span><strong>'+done.toLocaleString()+' / '+tot.toLocaleString()+'</strong> ('+pct+'%)'+
+    '<div style="height:6px;background:#e0e0e0;border-radius:3px;margin-top:4px;overflow:hidden;min-width:120px"><div style="height:100%;width:'+pct+'%;background:#0E6655"></div></div></span></div>';
+  if(b.length)h+='<div class="mr"><span class="ml">Batches</span><span style="font-size:12px;line-height:1.6">'+b.map(function(x){return (x.d||'?')+' · <strong>'+(Number(x.q)||0).toLocaleString()+'</strong>';}).join('<br>')+'</span></div>';
+  return h;
+}
+
+// ── DUPLIQUER un job (jobs récurrents) : même job, nouvelle date ──
+async function duplicateJob(ev){
+  if(!ev)return;
+  var src=await loadFullJob(ev);
+  var base=src.print_date||isoDay(new Date());
+  var p=base.split('-'), nd=new Date(+p[0],+p[1]-1,+p[2]+7);
+  var v=prompt('Duplicate « '+src.client+' » — new print date (YYYY-MM-DD):',isoDay(nd));
+  if(v===null)return;
+  v=String(v).trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v)||isNaN(new Date(v).getTime())){toast('Invalid date — use YYYY-MM-DD','err');return;}
+  // Décale aussi la date de fin et la livraison du même nombre de jours
+  var shift=Math.round((new Date(v+'T00:00:00')-new Date(base+'T00:00:00'))/86400000);
+  function sh(d){if(!d)return null;var q=d.split('-');return isoDay(new Date(+q[0],+q[1]-1,+q[2]+shift));}
+  var copy={};
+  Object.keys(src).forEach(function(k){if(['id','created_at','qty_done','batches','status','last_edited_by','delivery_done','delivery_status','posis_received'].indexOf(k)===-1&&!/^ev_|^_/.test(k))copy[k]=src[k];});
+  var w=weekInfo(v);
+  copy.print_date=v; copy.week_label=w.week_label; copy.date_period=w.date_period;
+  copy.print_end_date=sh(src.print_end_date); copy.delivery_date=sh(src.delivery_date);
+  copy.status='Scheduled'; copy.qty_done=0; copy.batches=''; copy.created_by=role;
+  var r=await DB().from('print_schedule').insert([copy]).select('id').single();
+  if(r.error){toast('Error: '+r.error.message,'err');return;}
+  toast('📄 Job duplicated on '+v,'ok');
+  closeOv('evov');
+  prints=[];loadCalData();loadJobs&&loadJobs();loadPrintNoReschedule&&loadPrintNoReschedule();
+}
+
 // ── EVENT DETAIL ──
 async function openEvDetail(ev){
   if(!ev)return;
@@ -3899,6 +3969,8 @@ async function openEvDetail(ev){
     (ev.delivery_type?'<div class="mr"><span class="ml">Type</span><span>'+(ev.delivery_type==='Collection'?'📦 Collection':'🚚 Delivery')+'</span></div>':'')+ 
     (ev.delivery_address?'<div class="mr"><span class="ml">Address</span><span>'+ev.delivery_address+'</span></div>':'')+
     (ev.notes?'<div class="mr"><span class="ml">Notes</span><span>'+ev.notes+'</span></div>':'')+
+    (ev.print_end_date?'<div class="mr"><span class="ml">Print period</span><span>'+(ev.print_date||'—')+' → <strong>'+ev.print_end_date+'</strong></span></div>':'')+
+    batchesHtml(ev)+
     '<div id="ev-pc"></div>';
   loadJobPrintChecks(ev);
   var act=document.getElementById('evact');
@@ -3919,6 +3991,17 @@ async function openEvDetail(ev){
   var blb=document.createElement('button');blb.className='btn bs';blb.style.flex='1';blb.textContent='✍️ Sign link';
   blb.addEventListener('click',function(){openSendApproval(null,'quick');});
   act.appendChild(blb);
+  if(!isDraftJob(curEv)&&(curEv.status||'')!=='Done'){
+    var bb=document.createElement('button');bb.className='btn bs';bb.style.flex='1';bb.textContent='◐ Add batch';
+    bb.title='Record cups printed today (deducted from stock)';
+    bb.addEventListener('click',function(){closeOv('evov');partialDone(curEv.id);});
+    act.appendChild(bb);
+  }
+  if(role!=='warda'){
+    var dpb=document.createElement('button');dpb.className='btn bs';dpb.style.flex='1';dpb.textContent='📄 Duplicate';
+    dpb.addEventListener('click',function(){duplicateJob(curEv);});
+    act.appendChild(dpb);
+  }
   if(role==='owner'||role==='fred'){
     var tqb=document.createElement('button');tqb.className='btn bs';tqb.style.flex='1';tqb.textContent='🚚 Transport quote';
     tqb.addEventListener('click',function(){closeOv('evov');openTransportQuote(curEv);});
@@ -3951,6 +4034,7 @@ async function openEdit(ev){
   document.getElementById('epd').value=ev.print_date||'';
   if(ev.print_date)autoWeek('epd','ewl','ewp');
   document.getElementById('edd').value=ev.delivery_date||'';
+  document.getElementById('eped').value=ev.print_end_date||'';
   document.getElementById('eq').value=ev.qty_printed||'';
   document.getElementById('epc').value=ev.print_colour||'';
   document.getElementById('eno').value=ev.notes||'';
@@ -4033,6 +4117,7 @@ async function saveEdit(){
     date_period:document.getElementById('ewp').value,
     print_date:_pd||null,
     delivery_date:document.getElementById('edd').value||null,
+    print_end_date:(function(){var e=document.getElementById('eped').value;return (e&&_pd&&e>_pd)?e:null;})(),
     status:document.getElementById('est').value,
     notes:document.getElementById('eno').value,
     delivery_type:document.getElementById('edt').value||null,
@@ -4229,7 +4314,7 @@ async function loadMyJobs(){
       var isDone=j.status==='Done';
       var isUrg=j.is_urgent||false;
       var sc=isDone?'dn2':(j.cup_size||'').indexOf('500')>-1?'s5b':(j.cup_size||'').indexOf('330')>-1?'s3b':'s2b';
-      var waste=Math.round((j.qty_printed||0)*0.05).toLocaleString();
+      var waste=Math.round((j.qty_printed||0)*(WASTE-1)).toLocaleString();
       var card=document.createElement('div');card.className='pj '+sc+(isUrg?' urg-card':'');
       card.innerHTML='<div class="ck">'+(isDone?'✓':'')+'</div>'+
         '<div class="ji"><div class="jc">'+(isUrg?'<span class="urg-badge">🚨 URGENT</span> ':'')+j.client+(j.posis_received?' <span style="font-size:10px;background:#D6EAF8;color:#1F4E79;padding:1px 6px;border-radius:8px;font-weight:700">✅ POSIS</span>':'')+'</div><div class="jd">'+(j.cup_size||'—')+' '+(j.cup_colour||'—')+' · '+(noPrintJob(j)?'🚫 No print':(j.print_colour||'—'))+'<br>'+(j.print_date?'📅 '+j.print_date:'')+'</div></div>'+
@@ -4264,8 +4349,11 @@ async function partialDone(id){
   if(v===null)return;
   var q=parseInt(String(v).replace(/\s/g,''),10);
   if(!q||q<=0||q>left){toast('Quantite invalide (1 a '+left+')','err');return;}
+  var bd=prompt('Date of this batch (YYYY-MM-DD):',isoDay(new Date()));
+  if(bd===null)return;
+  bd=String(bd).trim();if(!/^\d{4}-\d{2}-\d{2}$/.test(bd))bd=isoDay(new Date());
   var batches=[]; try{batches=JSON.parse(job.batches||'[]');}catch(e){}
-  batches.push({d:new Date().toISOString().slice(0,10),q:q});
+  batches.push({d:bd,q:q});
   var nd=already+q, complete=nd>=total;
   await DB().from('print_schedule').update({qty_done:nd,batches:JSON.stringify(batches),status:complete?'Done':'In progress'}).eq('id',id);
   await applyStockDelta(job,q,1);
