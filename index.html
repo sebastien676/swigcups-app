@@ -116,6 +116,11 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#0E6655;box-sh
 .ce.cup-light-blue{background:#E1F5FE;color:#01579B;border-left:3px solid #64B5F6}
 .ce.cup-dark-blue{background:#E8EAF6;color:#1A237E;border-left:3px solid #1A237E}
 .ce.slabel{background:#F8BBD0;color:#880E4F;border-left:3px solid #D81B60}
+/* Jobs longs : ligne fine en haut de la case, continue d'un jour à l'autre */
+.ce.lbar{height:14px;line-height:14px;padding:0 6px;margin:0 -4px 2px -4px;font-size:9.5px;font-weight:700;border-radius:0;border-left:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none}
+.ce.lbar.lbar-first{margin-left:0;border-top-left-radius:7px;border-bottom-left-radius:7px}
+.ce.lbar.lbar-last{margin-right:0;border-top-right-radius:7px;border-bottom-right-radius:7px}
+.lbar-gap{height:14px;margin-bottom:2px}
 /* Tooltip */
 .ce-tooltip{position:fixed;background:#1a1a1a;color:#fff;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.6;z-index:99999;pointer-events:none;opacity:0;transition:opacity .15s;min-width:180px;max-width:260px;box-shadow:0 4px 16px rgba(0,0,0,0.3)}
 .ce-tooltip.show{opacity:1}
@@ -3268,6 +3273,7 @@ function weekJobs(mon,withSpan){
     var m=parseMonday(ev.date_period);return m&&m.getTime()===mon.getTime();
   });
 }
+function isLongJob(ev){return !!(ev&&ev.print_date&&ev.print_end_date);}
 // Le job est-il imprimé ce jour-là ? (jour unique, ou plage début → fin)
 function jobOnDay(ev,iso,di){
   if(ev.print_date&&ev.print_end_date)return iso>=ev.print_date&&iso<=ev.print_end_date;
@@ -3361,7 +3367,9 @@ function renderCal(){
   });
   var lbl2=document.createElement('div');lbl2.className='clbl';grid.appendChild(lbl2);
   var wj=weekJobs(mon,true);wj.sort(function(a,b){return(a.id||0)-(b.id||0);});
-  var monIsoCal=isoDay(mon);
+  var monIsoCal=isoDay(mon), satIsoCal=isoDay(new Date(mon.getFullYear(),mon.getMonth(),mon.getDate()+5));
+  // Jobs longs (date de fin) : une ligne fine chacun, toujours en haut, à la même hauteur toute la semaine
+  var longJobs=wj.filter(isLongJob).sort(function(a,b){return (a.print_date||'').localeCompare(b.print_date||'')||((a.id||0)-(b.id||0));});
   days.forEach(function(d,di){
     var isT=d.getTime()===today.getTime();
     var yr=d.getFullYear(),mo=String(d.getMonth()+1).padStart(2,'0'),dy=String(d.getDate()).padStart(2,'0');
@@ -3379,20 +3387,26 @@ function renderCal(){
     cell.addEventListener('dragover',function(e){e.preventDefault();this.classList.add('dov');});
     cell.addEventListener('dragleave',function(){this.classList.remove('dov');});
     cell.addEventListener('drop',function(e){e.preventDefault();this.classList.remove('dov');onDrop(this.dataset.date);});
-    var dayJ=wj.filter(function(ev){return jobOnDay(ev,iso,di);});
+    // 1) Lignes fines des jobs longs (une piste par job ; vide si le job ne tourne pas ce jour-là, pour garder l'alignement)
+    var lastLane=-1;longJobs.forEach(function(ev,li){if(jobOnDay(ev,iso,di))lastLane=li;});
+    longJobs.forEach(function(ev,li){
+      if(li>lastLane)return; // pas de piste vide en bas
+      window['ev_'+ev.id]=ev;
+      var lb=document.createElement('div');
+      if(!jobOnDay(ev,iso,di)){lb.className='lbar-gap';cell.appendChild(lb);return;}
+      var first=iso===(ev.print_date>monIsoCal?ev.print_date:monIsoCal);
+      var last=iso===(ev.print_end_date<satIsoCal?ev.print_end_date:satIsoCal);
+      var isDoneL=(ev.status||'').toLowerCase().indexOf('done')>-1;
+      lb.className='ce lbar '+(isDoneL?'sd':(isLabelJob(ev)?'slabel':sc2(ev.cup_size||'',ev.cup_colour||'')))+(first?' lbar-first':'')+(last?' lbar-last':'');
+      lb.textContent=first?(ev.client+'  '+jobProgress(ev)):'';
+      lb.title=ev.client+' — '+jobProgress(ev)+' (click for details / add batch)';
+      (function(eid){lb.addEventListener('click',function(){openEvDetail(window['ev_'+eid]);});})(ev.id);
+      cell.appendChild(lb);
+    });
+    // 2) Jobs du jour, comme avant
+    var dayJ=wj.filter(function(ev){return !isLongJob(ev)&&jobOnDay(ev,iso,di);});
     dayJ.forEach(function(ev){
       window['ev_'+ev.id]=ev;
-      if(isContDay(ev,iso,monIsoCal)){
-        // Suite d'un job étalé : bandeau compact (clic = fiche du job)
-        var isDoneC=(ev.status||'').toLowerCase().indexOf('done')>-1;
-        var cc=document.createElement('div');
-        cc.className='ce '+(isDoneC?'sd':(isLabelJob(ev)?'slabel':sc2(ev.cup_size||'',ev.cup_colour||'')));
-        cc.style.cssText='padding:3px 7px;opacity:.85';
-        cc.innerHTML='<div class="ed" style="margin:0;opacity:1">↔ <strong>'+ev.client+'</strong> '+jobProgress(ev)+'</div>';
-        (function(eid){cc.addEventListener('click',function(){openEvDetail(window['ev_'+eid]);});})(ev.id);
-        cell.appendChild(cc);
-        return;
-      }
       var isDone=(ev.status||'').toLowerCase().indexOf('done')>-1;
       var isUrg=ev.is_urgent||false;
       var sc=isDone?'sd':(isLabelJob(ev)?'slabel':sc2(ev.cup_size||'',ev.cup_colour||''));
@@ -3463,7 +3477,8 @@ function renderCal(){
       var yr=d.getFullYear(),mo=String(d.getMonth()+1).padStart(2,'0'),dy=String(d.getDate()).padStart(2,'0');
       var iso=yr+'-'+mo+'-'+dy;
       var isPH=!!SA_HOLIDAYS[iso];
-      var dayJobs=wj.filter(function(ev){return jobOnDay(ev,iso,di);});
+      // Jobs longs d'abord, puis les jobs du jour
+      var dayJobs=wj.filter(function(ev){return jobOnDay(ev,iso,di);}).sort(function(a,b){return (isLongJob(b)?1:0)-(isLongJob(a)?1:0);});
       var dayEl=document.createElement('div');
       dayEl.className='mcal-day';
       var hdrCls='mcal-day-hdr'+(isT?' today':'')+(isPH?' ph':'');
